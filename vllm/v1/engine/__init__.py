@@ -159,6 +159,7 @@ class EngineCoreReadyResponse:
     # hashing failed) and whether expert parallelism is enabled.
     config_hash: str | None = None
     enable_expert_parallel: bool = False
+    is_kv_consumer: bool = False
 
 
 class EngineCoreRequest(

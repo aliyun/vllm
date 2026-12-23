@@ -145,6 +145,9 @@ pub struct EngineCoreReadyResponse {
     /// Whether expert parallelism is enabled.
     #[serde(default)]
     pub enable_expert_parallel: bool,
+    /// Whether the engine receives KV cache from an external source.
+    #[serde(default)]
+    pub is_kv_consumer: bool,
 }
 
 /// Frontend-owned ZMQ addresses that are sent to the engine during startup

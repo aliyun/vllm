@@ -85,6 +85,7 @@ struct SchedulerStatsHandles {
     scheduler_waiting_deferred: U64Gauge,
     /// One handle per `KvFetchReqsByStage::STAGES` entry.
     scheduler_kv_fetch_by_stage: [U64Gauge; 3],
+    kv_fetch_durations: Option<[HistogramMetric; 3]>,
     kv_cache_usage: F64Gauge,
     /// One handle per [`SLEEP_STATES`] entry.
     engine_sleep_state: [U64Gauge; 3],
@@ -163,10 +164,11 @@ impl SchedulerStatsRecorder {
         let engines = engines
             .iter()
             .filter_map(|engine| {
+                let is_kv_consumer = engine.ready_response.is_kv_consumer;
                 let engine = engine.engine_id.engine_index()?;
                 Some((
                     engine,
-                    resolve_scheduler_stats_handles(metrics, model_name, engine),
+                    resolve_scheduler_stats_handles(metrics, model_name, engine, is_kv_consumer),
                 ))
             })
             .collect();
@@ -217,6 +219,7 @@ fn resolve_scheduler_stats_handles(
     metrics: &SchedulerMetrics,
     model_name: &str,
     engine: u32,
+    is_kv_consumer: bool,
 ) -> SchedulerStatsHandles {
     let labels = EngineLabels {
         model_name: model_name.to_string(),
@@ -233,6 +236,12 @@ fn resolve_scheduler_stats_handles(
         reason: WAITING_REASON_DEFERRED,
     };
 
+    let stages = KvFetchReqsByStage::STAGES.map(|stage| KvFetchStageLabels {
+        model_name: model_name.to_string(),
+        engine,
+        stage,
+    });
+
     SchedulerStatsHandles {
         scheduler_running: metrics.scheduler_running.get_or_create_owned(&labels),
         scheduler_waiting: metrics.scheduler_waiting.get_or_create_owned(&labels),
@@ -242,12 +251,13 @@ fn resolve_scheduler_stats_handles(
         scheduler_waiting_deferred: metrics
             .scheduler_waiting_by_reason
             .get_or_create_owned(&deferred),
-        scheduler_kv_fetch_by_stage: KvFetchReqsByStage::STAGES.map(|stage| {
-            metrics.scheduler_kv_fetch_by_stage.get_or_create_owned(&KvFetchStageLabels {
-                model_name: model_name.to_string(),
-                engine,
-                stage,
-            })
+        scheduler_kv_fetch_by_stage: stages
+            .each_ref()
+            .map(|stage| metrics.scheduler_kv_fetch_by_stage.get_or_create_owned(stage)),
+        kv_fetch_durations: is_kv_consumer.then(|| {
+            stages
+                .each_ref()
+                .map(|stage| metrics.kv_fetch_stage_duration_seconds.get_or_create_owned(stage))
         }),
         kv_cache_usage: metrics.kv_cache_usage.get_or_create_owned(&labels),
         engine_sleep_state: SLEEP_STATES.map(|sleep_state| {
@@ -345,6 +355,18 @@ fn record_scheduler_stats_with_handles(handles: &SchedulerStatsHandles, stats: &
         .zip(stats.num_kv_fetch_reqs_by_stage.counts())
     {
         handle.set(count);
+    }
+    if let Some([waiting, loading, completed]) = &handles.kv_fetch_durations {
+        let durations = &stats.kv_fetch_stage_durations;
+        for (histogram, samples) in [
+            (waiting, &durations.waiting_to_start),
+            (loading, &durations.in_progress),
+            (completed, &durations.completed_waiting),
+        ] {
+            for &seconds in samples {
+                histogram.observe(seconds);
+            }
+        }
     }
     handles.kv_cache_usage.set(stats.kv_cache_usage);
 
@@ -623,11 +645,15 @@ mod tests {
     use itertools::Itertools as _;
     use vllm_metrics::Metrics;
 
+    use super::SchedulerStatsRecorder;
     use crate::metrics::LoraInfoExporter;
+    use crate::mock_engine::default_ready_response;
+    use crate::protocol::handshake::EngineCoreReadyResponse;
     use crate::protocol::stats::{
         KvConnectorStats, KvFetchReqsByStage, MooncakeOperation, MooncakeRecord, MooncakeStats,
         MooncakeStatus, MooncakeTransferStats, MultiConnectorStats, NixlStats, SchedulerStats,
     };
+    use crate::transport::{ConnectedEngine, EngineId};
 
     fn names(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|name| (*name).to_string()).collect()
@@ -715,7 +741,7 @@ mod tests {
     #[test]
     fn mooncake_transfer_stats_are_recorded_into_mooncake_metrics() {
         let metrics = Metrics::new();
-        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0);
+        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0, false);
 
         let kv_connector_stats: KvConnectorStats = serde_json::from_value(serde_json::json!({
             "transfer_duration": [0.01, 0.02],
@@ -762,7 +788,7 @@ mod tests {
     #[test]
     fn umbp_stats_are_recorded_into_umbp_transfer_metrics() {
         let metrics = Metrics::new();
-        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0);
+        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0, false);
         // Series of one family render in hash order, so sort them.
         let umbp_series = || {
             metrics
@@ -804,9 +830,38 @@ mod tests {
     /// Exports every engine's KV fetch stage gauges from startup and sets them
     /// from each `SchedulerStats` update.
     #[test]
+    fn kv_fetch_durations_are_recorded_only_for_consumers() {
+        let metrics = Metrics::new();
+        let engines = [0, 1].map(|index| ConnectedEngine {
+            engine_id: EngineId::from_engine_index(index),
+            ready_response: EngineCoreReadyResponse {
+                is_kv_consumer: index == 1,
+                ..default_ready_response()
+            },
+        });
+        let recorder = SchedulerStatsRecorder::new(&metrics.scheduler, "model", &engines);
+        let mut stats = SchedulerStats::default();
+        stats.kv_fetch_stage_durations.in_progress = vec![0.125, 0.25];
+        stats.kv_fetch_stage_durations.completed_waiting = vec![0.5];
+        recorder.record(1, &stats);
+        let sums = metrics
+            .render()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("vllm:kv_fetch_stage_duration_seconds_sum"))
+            .sorted()
+            .join("\n");
+        expect![[r#"
+            vllm:kv_fetch_stage_duration_seconds_sum{model_name="model",engine="1",stage="completed_waiting"} 0.5
+            vllm:kv_fetch_stage_duration_seconds_sum{model_name="model",engine="1",stage="in_progress"} 0.375
+            vllm:kv_fetch_stage_duration_seconds_sum{model_name="model",engine="1",stage="waiting_to_start"} 0.0"#]]
+        .assert_eq(&sums);
+    }
+
+    #[test]
     fn kv_fetch_reqs_by_stage_are_recorded_into_stage_gauges() {
         let metrics = Metrics::new();
-        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0);
+        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0, false);
         // Series of one family render in hash order, so sort them.
         let kv_fetch_series = || {
             metrics
@@ -845,7 +900,7 @@ mod tests {
     #[test]
     fn kv_connector_stats_are_recorded_into_mooncake_and_nixl_metrics() {
         let metrics = Metrics::new();
-        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0);
+        let handles = super::resolve_scheduler_stats_handles(&metrics.scheduler, "model", 0, false);
 
         let stats = SchedulerStats {
             kv_connector_stats: Some(KvConnectorStats::Multi(Box::new(MultiConnectorStats {

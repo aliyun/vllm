@@ -249,6 +249,7 @@ pub struct SchedulerMetrics {
     pub scheduler_waiting: Family<EngineLabels, U64Gauge>,
     pub scheduler_waiting_by_reason: Family<WaitingReasonLabels, U64Gauge>,
     pub scheduler_kv_fetch_by_stage: Family<KvFetchStageLabels, U64Gauge>,
+    pub kv_fetch_stage_duration_seconds: Family<KvFetchStageLabels, Histogram, FamilyHistogram>,
     pub kv_cache_usage: Family<EngineLabels, F64Gauge>,
 
     /// `vllm:engine_sleep_state`, set by the engine client's sleep and wake
@@ -358,6 +359,16 @@ impl SchedulerMetrics {
              'in_progress' = load started and not yet reported finished; \
              'completed_waiting' = load finished, request not running yet.",
             scheduler_kv_fetch_by_stage.clone(),
+        );
+
+        let kv_fetch_stage_duration_seconds = Family::new_with_constructor(FamilyHistogram::new(
+            BucketFamily::TimeToFirstToken,
+            buckets,
+        ));
+        registry.register(
+            "vllm:kv_fetch_stage_duration_seconds",
+            "Time spent in each completed async KV load stage.",
+            kv_fetch_stage_duration_seconds.clone(),
         );
 
         let kv_cache_usage = Family::default();
@@ -699,6 +710,7 @@ impl SchedulerMetrics {
             scheduler_waiting,
             scheduler_waiting_by_reason,
             scheduler_kv_fetch_by_stage,
+            kv_fetch_stage_duration_seconds,
             kv_cache_usage,
             engine_sleep_state,
             lora_info,
