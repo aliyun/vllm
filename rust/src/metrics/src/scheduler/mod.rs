@@ -52,6 +52,7 @@ pub use prefix_cache::{
 pub use spec_decode::{
     EnginePositionLabels, SpecDecodeHandles, SpecDecodeMetrics, SpecDecodingStats,
 };
+pub use state::KvFetchStageDurations;
 pub use state::{
     KvFetchReqsByStage, KvFetchStageLabels, SchedulerStateHandles, SchedulerStateMetrics,
     WaitingReasonLabels,
@@ -65,6 +66,8 @@ pub struct SchedulerSeriesConfig<'a> {
     /// The configured KV connectors, by `kv_connector` name, with a
     /// `MultiConnector`'s children in its place.
     pub kv_connectors: &'a [String],
+    /// Whether the engine can receive asynchronous KV loads.
+    pub is_kv_consumer: bool,
     /// Whether `--kv-cache-metrics` enables the KV-cache residency metrics.
     pub kv_cache_metrics: bool,
 }
@@ -97,7 +100,7 @@ impl SchedulerMetrics {
     /// registry.
     pub(crate) fn register(registry: &mut Registry, buckets: &Arc<BucketConfig>) -> Self {
         Self {
-            state: SchedulerStateMetrics::register(registry),
+            state: SchedulerStateMetrics::register(registry, buckets),
             engine_state: EngineStateMetrics::register(registry),
             prefix_cache: PrefixCacheMetrics::register(registry),
             spec_decode: SpecDecodeMetrics::register(registry),
@@ -135,7 +138,7 @@ impl SchedulerMetrics {
         };
         self.kv_connector.create_series(&labels, config);
         SchedulerStatsHandles {
-            state: self.state.resolve(&labels),
+            state: self.state.resolve(&labels, config.is_kv_consumer),
             engine_sleep_state: self.engine_state.resolve(&labels),
             prefix_cache: self.prefix_cache.resolve(&labels),
             spec_decode: self.spec_decode.resolve(&labels),
