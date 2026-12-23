@@ -16,7 +16,7 @@ RUN --mount=type=bind,target=/tmp/kvcs \
 RUN --mount=type=bind,target=/tmp/kvcs \
     dpkg -i /tmp/kvcs/libkvcs.deb \
     && uv pip uninstall --system mooncake-transfer-engine mooncake-transfer-engine-cuda13 \
-    && uv pip install --system --no-deps --no-index --no-cache /tmp/kvcs/*.whl
+    && uv pip install --system --no-index --no-cache /tmp/kvcs/*.whl
 
 ARG VLLM_BUILD_COMMIT
 ARG VLLM_BUILD_PIPELINE
