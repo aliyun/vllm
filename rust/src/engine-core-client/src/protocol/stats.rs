@@ -75,6 +75,14 @@ impl KvFetchReqsByStage {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KvFetchStageDurations {
+    pub waiting_to_start: Vec<f64>,
+    pub in_progress: Vec<f64>,
+    pub completed_waiting: Vec<f64>,
+}
+
 /// Stores prefix cache hit statistics.
 /// - `reset`: Whether `reset_prefix_cache` was invoked.
 /// - `queries`: Refers to the number of tokens that were queried.
@@ -419,6 +427,9 @@ pub struct SchedulerStats {
     /// Waiting requests with an async KV load, by load stage.
     #[serde(default)]
     pub num_kv_fetch_reqs_by_stage: KvFetchReqsByStage,
+    /// Seconds spent in each completed KV fetch stage since the previous update.
+    #[serde(default)]
+    pub kv_fetch_stage_durations: KvFetchStageDurations,
     /// Internal DP load-balancing step counter.
     pub step_counter: u64,
     /// Internal DP load-balancing wave number.
@@ -539,8 +550,11 @@ mod tests {
 
         payload["num_kv_fetch_reqs_by_stage"] =
             serde_json::json!({"waiting_to_start": 3, "in_progress": 1});
+        payload["kv_fetch_stage_durations"] = serde_json::json!({"in_progress": [0.25, 0.5]});
         let wire = rmp_serde::to_vec_named(&payload).unwrap();
         let stats: SchedulerStats = rmp_serde::from_slice(&wire).unwrap();
         assert_eq!(stats.num_kv_fetch_reqs_by_stage.counts(), [3, 1, 0]);
+        assert_eq!(stats.kv_fetch_stage_durations.in_progress, [0.25, 0.5]);
+        assert!(stats.kv_fetch_stage_durations.waiting_to_start.is_empty());
     }
 }
