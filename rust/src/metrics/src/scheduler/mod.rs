@@ -52,6 +52,7 @@ pub use prefix_cache::{
 pub use spec_decode::{
     EnginePositionLabels, SpecDecodeHandles, SpecDecodeMetrics, SpecDecodingStats,
 };
+pub use state::KvFetchStageDurations;
 pub use state::{
     KvFetchReqsByStage, KvFetchStageLabels, SchedulerStateHandles, SchedulerStateMetrics,
     WaitingReasonLabels,
@@ -85,7 +86,7 @@ impl SchedulerMetrics {
     /// registry.
     pub(crate) fn register(registry: &mut Registry, buckets: &Arc<BucketConfig>) -> Self {
         Self {
-            state: SchedulerStateMetrics::register(registry),
+            state: SchedulerStateMetrics::register(registry, buckets),
             engine_state: EngineStateMetrics::register(registry),
             prefix_cache: PrefixCacheMetrics::register(registry),
             spec_decode: SpecDecodeMetrics::register(registry),
@@ -110,13 +111,18 @@ impl SchedulerMetrics {
     }
 
     /// Resolve all fixed-label scheduler metrics for one engine.
-    pub fn resolve_handles(&self, model_name: &str, engine: u32) -> SchedulerStatsHandles {
+    pub fn resolve_handles(
+        &self,
+        model_name: &str,
+        engine: u32,
+        is_kv_consumer: bool,
+    ) -> SchedulerStatsHandles {
         let labels = EngineLabels {
             model_name: model_name.to_string(),
             engine,
         };
         SchedulerStatsHandles {
-            state: self.state.resolve(&labels),
+            state: self.state.resolve(&labels, is_kv_consumer),
             engine_sleep_state: self.engine_state.resolve(&labels),
             prefix_cache: self.prefix_cache.resolve(&labels),
             spec_decode: self.spec_decode.resolve(&labels),

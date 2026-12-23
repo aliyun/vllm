@@ -145,6 +145,9 @@ pub struct EngineCoreReadyResponse {
     /// Whether expert parallelism is enabled.
     #[serde(default)]
     pub enable_expert_parallel: bool,
+    /// Whether the engine receives KV cache from an external source.
+    #[serde(default)]
+    pub is_kv_consumer: bool,
     /// Whether the engine computes prompt logprobs. `false` under
     /// `--kv-sharing-fast-prefill`, which skips prompt tokens in some layers.
     #[serde(default = "supports_prompt_logprobs_default")]

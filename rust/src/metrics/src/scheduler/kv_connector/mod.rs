@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn kv_connector_series_appear_on_first_report() {
         let metrics = Metrics::new();
-        let handles = metrics.scheduler.resolve_handles("model", 0);
+        let handles = metrics.scheduler.resolve_handles("model", 0, false);
         let connector_series = || {
             metrics
                 .render()
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn kv_connector_stats_are_recorded_into_mooncake_and_nixl_metrics() {
         let metrics = Metrics::new();
-        let handles = metrics.scheduler.resolve_handles("model", 0);
+        let handles = metrics.scheduler.resolve_handles("model", 0, false);
 
         let stats = KvConnectorStats::Multi(Box::new(MultiConnectorStats {
             nixl: Some(nixl_stats()),
