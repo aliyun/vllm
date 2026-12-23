@@ -6,6 +6,18 @@ to `main` and `kvcs/**`. Each runner checks the image architecture, CUDA-enabled
 PyTorch, the vLLM import and the Rust frontend. The shared tag is published to
 `ghcr.io/aliyun/vllm` only after both builds pass. The smoke tests do not run GPU inference.
 
+Both build paths install the native `mooncake_client` from
+[`v0.3.14-69125bdca354`](https://github.com/gtt116/Mooncake/commit/69125bdca3543ed4e09576b118ddbabd4b51f3c6)
+and the official `libkvcs` 0.6.0 package. The build verifies both downloads by
+SHA-256 and checks that the executable loads the packaged SDK. The existing
+Python environment is unchanged.
+
+To use KVCS, start `mooncake_client` with `MOONCAKE_DFS_FS_ADAPTER=kvcs-lowlevel`
+and `MOONCAKE_DFS_SINGLE_TENANT=true`. Use a matching Mooncake master, mount
+the EFC socket at `/var/run/kvcs/efc-grpc.sock` and share EFC's `/dev/shm`.
+Python callers can connect via `MooncakeDistributedStore.setup_dummy()`.
+The image does not start the service or change the backend of embedded stores.
+
 For a manual build, select **Run workflow** and choose the branch. Clear
 `publish` for a build-only run. For example, to test the 0.35 branch:
 

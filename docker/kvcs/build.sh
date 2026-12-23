@@ -10,7 +10,7 @@ tag="${branch:0:109}-${sha:0:12}"
 image="ghcr.io/aliyun/vllm:$tag"
 url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 platform="linux/$ARCH"
-args=(--platform "$platform" --load --provenance=false --tag "$image"
+args=(--platform "$platform" --load --provenance=false
     --build-arg "VLLM_BUILD_COMMIT=$sha" --build-arg VLLM_BUILD_PIPELINE=github-actions
     --build-arg "VLLM_BUILD_URL=$url" --build-arg "VLLM_IMAGE_TAG=$image"
     --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
@@ -40,6 +40,10 @@ stage_base() {
     docker tag "$1" "$2"
 }
 
+context=$(mktemp -d)
+trap 'rm -rf "$context"' EXIT
+bash docker/kvcs/prepare-client.sh "$context"
+
 if [[ ${FROM_SOURCE:-false} == true ]] ||
     ! git diff --quiet "$base" HEAD -- csrc ':!csrc/cpu' cmake CMakeLists.txt \
         requirements setup.py pyproject.toml docker/Dockerfile ||
@@ -51,8 +55,8 @@ if [[ ${FROM_SOURCE:-false} == true ]] ||
         stage_base "$ref" "$local_ref"
         args+=(--build-arg "$name=$local_ref")
     done
-    docker buildx build --builder default "${args[@]}" --target vllm-openai --file docker/Dockerfile \
-        --build-arg max_jobs=2 --build-arg nvcc_threads=1 .
+    docker buildx build --builder default "${args[@]}" --tag kvcs-build:runtime \
+        --target vllm-openai --file docker/Dockerfile --build-arg max_jobs=2 --build-arg nvcc_threads=1 .
 else
     echo "Reusing the CUDA runtime from $base and rebuilding Python and Rust from $sha"
     stage_base "vllm/vllm-openai@sha256:$digest" kvcs-build:runtime
@@ -62,15 +66,22 @@ else
         cargo build --locked --release --manifest-path rust/Cargo.toml \
         -p vllm-cmd --bin vllm-rs --features native-tls-vendored
 
-    context=$(mktemp -d)
     git archive --format=tar HEAD vllm > "$context/source.tar"
     cp rust/target/release/vllm-rs "$context/"
-    docker buildx build --builder default "${args[@]}" --network none --file docker/kvcs/Dockerfile \
-        --build-arg BASE_IMAGE=kvcs-build:runtime "$context"
 fi
+
+docker buildx build --builder default "${args[@]}" --tag "$image" --network none \
+    --file docker/kvcs/Dockerfile --build-arg BASE_IMAGE=kvcs-build:runtime "$context"
 
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
 docker run --rm --network none --entrypoint python3 "$image" -c \
     'import torch, vllm; assert torch.version.cuda; print(vllm.__version__, torch.version.cuda)'
 docker run --rm --network none --entrypoint vllm-rs "$image" --version
+docker run --rm -i --network none --entrypoint bash "$image" -euo pipefail <<'CHECK'
+# GitHub-hosted runners have no GPU driver mounted.
+export LD_LIBRARY_PATH="/usr/local/cuda/compat:$LD_LIBRARY_PATH"
+LD_BIND_NOW=1 mooncake_client --version
+linked=$(ldd "$(command -v mooncake_client)" | awk '/libkvcs/ {print $3}')
+test "$linked" -ef "$(dpkg-query -L libkvcs | grep '/libkvcs\.so\.0$')"
+CHECK
 echo "image=$image" >> "$GITHUB_OUTPUT"
