@@ -8,6 +8,14 @@ toc_depth: 2
 
 --8<-- "docs/getting_started/installation/gpu.md:pre-built-images"
 
+## Mooncake client in aliyun/vllm images
+
+The `ghcr.io/aliyun/vllm` CUDA images include a KVCS-enabled Mooncake wheel
+for AMD64 and ARM64. The embedded `MooncakeStoreConnector` can access KVCS
+directly from the vLLM worker process. See the
+[image instructions](https://github.com/aliyun/vllm/blob/main/docker/kvcs/README.md)
+for EFC and Mooncake configuration.
+
 ## Run a vLLM Recipes configuration
 
 [vLLM Recipes](https://recipes.vllm.ai/) can be converted into `config.yaml`
