@@ -1,0 +1,120 @@
+name: KVCS CPU CI
+
+on:
+  pull_request:
+    branches: [main, 'kvcs/**']
+  push:
+    branches: [main, 'kvcs/**']
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Optional PR number to test its merge with the base branch
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kvcs-cpu-${{ inputs.pr || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.repository == 'aliyun/vllm'
+    name: KVCS / ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [pre-commit, python, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git log -1 --format='Testing %H with parents %P'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Cache pre-commit environments
+        if: matrix.check == 'pre-commit' && !inputs.pr
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: kvcs-hooks-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Check changed files
+        if: matrix.check == 'pre-commit'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          rustup component add rustfmt
+          base=HEAD^1
+          if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
+            base=$BEFORE
+            git cat-file -e "$base" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"
+          fi
+          uvx pre-commit run --show-diff-on-failure --from-ref "$base" --to-ref HEAD
+
+      - name: Install CPU test dependencies
+        if: matrix.check == 'python'
+        env:
+          TARGET: ${{ github.base_ref || github.ref_name }}
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python --torch-backend cpu -r requirements/cpu.txt \
+            pytest pytest-asyncio pytest-mock pytest-timeout pytest-forked pytest-xdist \
+            pytest-rerunfailures pytest-random-order hypothesis tblib scipy
+          # Use only native libraries from the wheel. Python must come from this checkout.
+          if [[ "$TARGET" == kvcs/v0.34.0 ]]; then
+            version=0.34.0
+            digest=47fc0adfbbb00168d5a755b08a4b5fbde7e180c91c0a065221e7a253b8bbb5ff
+          else
+            version=0.35.0
+            digest=e4f71bdf01b433772c7b10f7bc4134e47ffba5f0ebe6a5eb6e9b39a3f5e0cc56
+          fi
+          wheel="vllm-${version}%2Bcpu-cp38-abi3-manylinux_2_39_x86_64.whl"
+          uv pip install --python .venv/bin/python --no-deps \
+            "https://github.com/vllm-project/vllm/releases/download/v${version}/${wheel}#sha256=${digest}"
+          ln -s "$PWD"/.venv/lib/python3.12/site-packages/vllm/*.so vllm/
+          for model in facebook/opt-125m distilbert/distilgpt2; do
+            .venv/bin/hf download "$model" --include '*.json' --include '*.txt'
+          done
+      - name: Test the scheduler and metrics
+        if: matrix.check == 'python'
+        env:
+          VLLM_TARGET_DEVICE: cpu
+          HF_HUB_OFFLINE: '1'
+          OMP_NUM_THREADS: '2'
+        run: |
+          .venv/bin/python -c 'import pathlib, vllm; assert pathlib.Path(vllm.__file__).resolve() == pathlib.Path("vllm/__init__.py").resolve()'
+          .venv/bin/python -m pytest -q \
+            tests/v1/kv_connector/unit/test_remote_prefill_lifecycle.py \
+            tests/v1/metrics/test_stats.py \
+            tests/v1/metrics/test_histogram_buckets.py
+
+      - name: Cache Rust dependencies
+        if: matrix.check == 'rust' && !inputs.pr
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: kvcs-rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock') }}
+      - name: Test and lint Rust frontend metrics
+        if: matrix.check == 'rust'
+        working-directory: rust
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --all -- --check
+          cargo test --locked -p vllm-metrics -p vllm-engine-core-client --lib
+          cargo clippy --locked -p vllm-metrics -p vllm-engine-core-client --all-targets -- -D warnings
