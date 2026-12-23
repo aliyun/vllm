@@ -12,12 +12,11 @@ RUN --mount=type=bind,target=/tmp/kvcs \
         && install -m 755 /tmp/kvcs/vllm-rs "$site/vllm/vllm-rs"; \
     fi
 
-# Resolve auditwheel's hashed SDK dependency to the system package.
+# Both upstream distributions own the same mooncake Python package.
 RUN --mount=type=bind,target=/tmp/kvcs \
     dpkg -i /tmp/kvcs/libkvcs.deb \
-    && cp -a /tmp/kvcs/client /opt/mooncake \
-    && ln -sf /usr/lib/*/libkvcs.so.0 /opt/mooncake/mooncake_transfer_engine.libs/libkvcs-*.so.*
-ENV PATH="/opt/mooncake/bin:${PATH}"
+    && uv pip uninstall --system mooncake-transfer-engine mooncake-transfer-engine-cuda13 \
+    && uv pip install --system --no-deps --no-index --no-cache /tmp/kvcs/*.whl
 
 ARG VLLM_BUILD_COMMIT
 ARG VLLM_BUILD_PIPELINE
