@@ -42,7 +42,6 @@ stage_base() {
 
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
-bash docker/kvcs/prepare-client.sh "$context"
 
 if [[ ${FROM_SOURCE:-false} == true ]] ||
     ! git diff --quiet "$base" HEAD -- csrc ':!csrc/cpu' cmake CMakeLists.txt \
@@ -70,6 +69,9 @@ else
     cp rust/target/release/vllm-rs "$context/"
 fi
 
+abi=$(docker run --rm --network none --entrypoint python3 kvcs-build:runtime \
+    -c 'import sys; print("cp%d%d" % sys.version_info[:2])')
+bash docker/kvcs/prepare-client.sh "$context" "$abi"
 docker buildx build --builder default "${args[@]}" --tag "$image" --network none \
     --file docker/kvcs/Dockerfile --build-arg BASE_IMAGE=kvcs-build:runtime "$context"
 
@@ -81,7 +83,11 @@ docker run --rm -i --network none --entrypoint bash "$image" -euo pipefail <<'CH
 # GitHub-hosted runners have no GPU driver mounted.
 export LD_LIBRARY_PATH="/usr/local/cuda/compat:$LD_LIBRARY_PATH"
 LD_BIND_NOW=1 mooncake_client --version
-linked=$(ldd "$(command -v mooncake_client)" | awk '/libkvcs/ {print $3}')
-test "$linked" -ef "$(dpkg-query -L libkvcs | grep '/libkvcs\.so\.0$')"
+store=$(python3 -c 'from mooncake import _store; print(_store.__file__)')
+sdk=$(dpkg-query -L libkvcs | grep '/libkvcs\.so\.0$')
+for binary in "$store" "$(dirname "$store")/mooncake_client"; do
+    linked=$(ldd "$binary" | awk '/libkvcs/ {print $3}')
+    test "$linked" -ef "$sdk"
+done
 CHECK
 echo "image=$image" >> "$GITHUB_OUTPUT"
