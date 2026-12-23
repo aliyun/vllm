@@ -73,8 +73,12 @@ impl SchedulerStatsRecorder {
         let engines = engines
             .iter()
             .filter_map(|engine| {
+                let is_kv_consumer = engine.ready_response.is_kv_consumer;
                 let engine = engine.engine_id.engine_index()?;
-                Some((engine, metrics.resolve_handles(model_name, engine)))
+                Some((
+                    engine,
+                    metrics.resolve_handles(model_name, engine, is_kv_consumer),
+                ))
             })
             .collect();
 
@@ -122,6 +126,7 @@ impl SchedulerStatsRecorder {
             stats.kv_cache_usage,
             stats.num_preempted_reqs,
         );
+        handles.state.record_kv_fetch_durations(&stats.kv_fetch_stage_durations);
         for record in &stats.iteration_records {
             info!(
                 "{}",
@@ -208,10 +213,14 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use expect_test::expect;
+    use itertools::Itertools as _;
     use vllm_metrics::METRICS;
 
     use super::SchedulerStatsRecorder;
+    use crate::mock_engine::default_ready_response;
+    use crate::protocol::handshake::EngineCoreReadyResponse;
     use crate::protocol::stats::{SchedulerIterationDetails, SchedulerStats};
+    use crate::transport::{ConnectedEngine, EngineId};
 
     /// Captures formatted log output in memory.
     #[derive(Clone, Default)]
@@ -226,6 +235,35 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn kv_fetch_durations_are_recorded_only_for_consumers() {
+        let metrics = vllm_metrics::Metrics::new();
+        let engines = [0, 1].map(|index| ConnectedEngine {
+            engine_id: EngineId::from_engine_index(index),
+            ready_response: EngineCoreReadyResponse {
+                is_kv_consumer: index == 1,
+                ..default_ready_response()
+            },
+        });
+        let recorder = SchedulerStatsRecorder::new(&metrics.scheduler, "model", &engines);
+        let mut stats = SchedulerStats::default();
+        stats.kv_fetch_stage_durations.in_progress = vec![0.125, 0.25];
+        stats.kv_fetch_stage_durations.completed_waiting = vec![0.5];
+        recorder.record(1, &stats);
+        let sums = metrics
+            .render()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("vllm:kv_fetch_stage_duration_seconds_sum"))
+            .sorted()
+            .join("\n");
+        expect![[r#"
+            vllm:kv_fetch_stage_duration_seconds_sum{model_name="model",engine="1",stage="completed_waiting"} 0.5
+            vllm:kv_fetch_stage_duration_seconds_sum{model_name="model",engine="1",stage="in_progress"} 0.375
+            vllm:kv_fetch_stage_duration_seconds_sum{model_name="model",engine="1",stage="waiting_to_start"} 0.0"#]]
+        .assert_eq(&sums);
     }
 
     #[test]
@@ -269,7 +307,7 @@ mod tests {
         let recorder = SchedulerStatsRecorder {
             engines: [(
                 3,
-                METRICS.scheduler.resolve_handles("iteration-log-test", 3),
+                METRICS.scheduler.resolve_handles("iteration-log-test", 3, false),
             )]
             .into(),
         };

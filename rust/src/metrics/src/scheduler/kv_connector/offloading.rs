@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn offloading_stats_are_recorded_into_kv_offload_metrics() {
         let metrics = Metrics::new();
-        let handles = metrics.scheduler.resolve_handles("model", 0);
+        let handles = metrics.scheduler.resolve_handles("model", 0, false);
         // Series of one family render in hash order, so sort them.
         let kv_offload_series = || {
             metrics
