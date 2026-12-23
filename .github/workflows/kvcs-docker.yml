@@ -1,0 +1,64 @@
+name: KVCS Docker
+run-name: "CUDA image · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: [main, 'kvcs/**']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push the smoke-tested image to GHCR
+        type: boolean
+        default: true
+      from_source:
+        description: Rebuild CUDA kernels using docker/Dockerfile
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: kvcs-docker-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: >-
+      github.repository == 'aliyun/vllm' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/kvcs/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Cache Rust build dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            rust/target/release
+          key: kvcs-image-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock') }}
+
+      - name: Build and smoke-test the CUDA image
+        id: build
+        env:
+          FROM_SOURCE: ${{ inputs.from_source }}
+        run: bash docker/kvcs/build.sh
+
+      - name: Publish to GHCR
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker buildx imagetools inspect "$IMAGE"
+          echo "Published \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
