@@ -28,8 +28,19 @@ jobs:
     if: >-
       github.repository == 'aliyun/vllm' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/kvcs/'))
-    runs-on: ubuntu-24.04
+    name: Build linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
+    outputs:
+      image: ${{ steps.build.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,21 +55,39 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
             rust/target/release
-          key: kvcs-image-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock') }}
+          key: kvcs-image-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock') }}
 
       - name: Build and smoke-test the CUDA image
         id: build
         env:
+          ARCH: ${{ matrix.arch }}
           FROM_SOURCE: ${{ inputs.from_source }}
         run: bash docker/kvcs/build.sh
 
-      - name: Publish to GHCR
+      - name: Push the architecture image
         if: github.event_name == 'push' || inputs.publish
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ${{ steps.build.outputs.image }}
+          ARCH: ${{ matrix.arch }}
         run: |
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE"
-          docker buildx imagetools inspect "$IMAGE"
+          docker tag "$IMAGE" "$IMAGE-$ARCH"
+          docker push "$IMAGE-$ARCH"
+
+  manifest:
+    needs: image
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Publish and verify the multi-platform image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
+          docker buildx imagetools inspect "$IMAGE" --raw |
+            jq -e '[.manifests[].platform | (.os + "/" + .architecture)] | sort == ["linux/amd64", "linux/arm64"]'
           echo "Published \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
