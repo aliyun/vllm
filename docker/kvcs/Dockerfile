@@ -4,11 +4,20 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
-# Keep the CUDA libraries and generated files from the matching upstream build.
+# The full build already includes the checked-out Python and Rust code.
 RUN --mount=type=bind,target=/tmp/kvcs \
-    site="$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')" \
-    && tar -xf /tmp/kvcs/source.tar -C "$site" \
-    && install -m 755 /tmp/kvcs/vllm-rs "$site/vllm/vllm-rs"
+    if [ -f /tmp/kvcs/source.tar ]; then \
+        site="$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')" \
+        && tar -xf /tmp/kvcs/source.tar -C "$site" \
+        && install -m 755 /tmp/kvcs/vllm-rs "$site/vllm/vllm-rs"; \
+    fi
+
+# Resolve auditwheel's hashed SDK dependency to the system package.
+RUN --mount=type=bind,target=/tmp/kvcs \
+    dpkg -i /tmp/kvcs/libkvcs.deb \
+    && cp -a /tmp/kvcs/client /opt/mooncake \
+    && ln -sf /usr/lib/*/libkvcs.so.0 /opt/mooncake/mooncake_transfer_engine.libs/libkvcs-*.so.*
+ENV PATH="/opt/mooncake/bin:${PATH}"
 
 ARG VLLM_BUILD_COMMIT
 ARG VLLM_BUILD_PIPELINE
