@@ -55,7 +55,8 @@ if [[ ${FROM_SOURCE:-false} == true ]] ||
         args+=(--build-arg "$name=$local_ref")
     done
     docker buildx build --builder default "${args[@]}" --tag kvcs-build:runtime \
-        --target vllm-openai --file docker/Dockerfile --build-arg max_jobs=2 --build-arg nvcc_threads=1 .
+        --target vllm-openai --file docker/Dockerfile --build-arg INSTALL_KV_CONNECTORS=true \
+        --build-arg max_jobs=2 --build-arg nvcc_threads=1 .
 else
     echo "Reusing the CUDA runtime from $base and rebuilding Python and Rust from $sha"
     stage_base "vllm/vllm-openai@sha256:$digest" kvcs-build:runtime
