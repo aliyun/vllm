@@ -1,5 +1,7 @@
 # Agent Instructions for vLLM
 
+In `aliyun/vllm`, **never push directly to `main` or `kvcs/*`**, including force pushes. Submit changes through a pull request from a separate branch.
+
 > These instructions apply to **all** AI-assisted contributions to `vllm-project/vllm`.
 > Breaching these guidelines can result in automatic banning.
 
